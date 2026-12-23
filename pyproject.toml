@@ -1,0 +1,6 @@
+[project]
+name = "puppy-draw"
+version = "1.2.0"
+description = "小狗绘图：节点工作流 AI 出图，对接本地 ComfyUI/SD WebUI（无广告）"
+requires-python = ">=3.9"
+dependencies = []
