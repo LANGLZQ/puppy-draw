@@ -3,12 +3,12 @@
 import json, tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
-from .core import (NODE_TYPES, PARAM_PRESETS, EndpointConfig, Workflow,
+from .core import (NODE_TYPES, PARAM_PRESETS, VERSION, EndpointConfig, Workflow,
                    apply_preset, default_workflow, execute_placeholder,
                    health_check, resolve_prompt)
 from .features import (BatchQueue, HistoryStore, PROMPT_LIBRARY, SIZE_PRESETS,
                        WORKFLOW_TEMPLATES, apply_size_preset, apply_words,
-                       load_template)
+                       expand_prompt, load_template, run_grid, parse_axis)
 
 NODE_W, NODE_H = 168, 64
 BG = "#f4f6fb"
@@ -20,7 +20,7 @@ class DrawApp:
         self.selected = None
         self.connect_from = None
         self._drag = None
-        root.title("小狗绘图 puppy-draw v1.2.0")
+        root.title(f"小狗绘图 puppy-draw v{VERSION}")
         root.geometry("1280x720")
         root.configure(bg=BG)
 
@@ -36,6 +36,7 @@ class DrawApp:
         ttk.Button(top, text="添加节点", command=self.add_node).pack(side="left", padx=2)
         ttk.Button(top, text="连线模式", command=self.arm_connect).pack(side="left", padx=2)
         ttk.Button(top, text="删除节点", command=self.delete_node).pack(side="left", padx=2)
+        ttk.Button(top, text="节点状态(旁路/静音)", command=self.cycle_mode).pack(side="left", padx=2)
         ttk.Button(top, text="校验", command=self.validate).pack(side="left", padx=2)
         ttk.Button(top, text="导入JSON", command=self.import_json).pack(side="left", padx=2)
         ttk.Button(top, text="导出JSON", command=self.export_json).pack(side="left", padx=2)
@@ -75,6 +76,10 @@ class DrawApp:
         ttk.Combobox(grp3, textvariable=self.word_pick, values=all_words,
                      width=24).pack(side="left", padx=4, pady=4)
         ttk.Button(grp3, text="拼入提示词", command=self.apply_word_ui).pack(side="left", padx=2)
+        grp5 = ttk.LabelFrame(side, text="动态提示词与参数网格"); grp5.pack(fill="x", pady=4)
+        ttk.Button(grp5, text="展开提示词入队", command=self.expand_queue_ui).pack(
+            side="left", padx=4, pady=4)
+        ttk.Button(grp5, text="步数×CFG网格", command=self.grid_ui).pack(side="left", padx=2)
         grp4 = ttk.LabelFrame(side, text="批量队列与历史"); grp4.pack(fill="x", pady=4)
         ttk.Button(grp4, text="当前提示词入队", command=self.queue_add_ui).pack(
             side="left", padx=4, pady=4)
@@ -107,15 +112,19 @@ class DrawApp:
             spec = NODE_TYPES[n.type]
             outline = "#e74c3c" if n.id == self.selected else "#c3cbdb"
             width = 3 if n.id == self.selected else 1
+            fill = "#e8e8e8" if n.mode != "normal" else "white"
             c.create_rectangle(n.x, n.y, n.x + NODE_W, n.y + NODE_H,
-                               fill="white", outline=outline, width=width,
+                               fill=fill, outline=outline, width=width,
+                               dash=(4, 3) if n.mode != "normal" else None,
                                tags=(f"node:{n.id}",))
             c.create_rectangle(n.x, n.y, n.x + NODE_W, n.y + 24,
-                               fill=spec["color"], outline="",
-                               tags=(f"node:{n.id}",))
+                               fill="#9aa3b2" if n.mode != "normal" else spec["color"],
+                               outline="", tags=(f"node:{n.id}",))
             c.create_text(n.x + 8, n.y + 12, anchor="w", fill="white",
                           font=("", 10, "bold"),
-                          text=f"{spec['label']} · {n.id}", tags=(f"node:{n.id}",))
+                          text=f"{spec['label']} · {n.id}"
+                               + {"bypass": "（旁路）", "mute": "（静音）"}.get(n.mode, ""),
+                          tags=(f"node:{n.id}",))
             summary = self._summary(n)
             c.create_text(n.x + 8, n.y + 42, anchor="w", fill="#44506a",
                           font=("", 9), text=summary[:26], tags=(f"node:{n.id}",))
@@ -138,6 +147,9 @@ class DrawApp:
         if n.type == "lora": return f"{p.get('name') or '未填'} @{p.get('strength')}"
         if n.type == "upscale": return f"放大 ×{p.get('scale')}"
         if n.type == "save": return f"{p.get('prefix')}.{p.get('format')}"
+        if n.type == "image_input": return str(p.get("path") or "未填输入图片")
+        if n.type == "controlnet":
+            return f"{p.get('model') or '未填模型'} @{p.get('strength')} {p.get('preprocessor')}"
         return ""
 
     def _node_at(self, x, y):
@@ -322,6 +334,39 @@ class DrawApp:
         self.wf = store.restore(items[0]["id"])
         self.selected = None; self._build_params(); self.redraw()
         self.status.set(f"已回溯最近历史 {items[0]['id']}：种子/参数/工作流快照已恢复。")
+
+    def cycle_mode(self):
+        """学 ComfyUI Ctrl+B/Ctrl+M：normal→bypass→mute→normal 循环。"""
+        if not self.selected:
+            self.status.set("先选中节点再切状态（旁路=直通跳过，静音=该节点不跑）。"); return
+        node = self.wf.node(self.selected)
+        nxt = {"normal": "bypass", "bypass": "mute", "mute": "normal"}[node.mode]
+        try:
+            self.wf.set_node_mode(node.id, nxt)
+        except ValueError:
+            self.wf.set_node_mode(node.id, "mute")  # 不可旁路的节点直接静音
+            nxt = "mute"
+        self.redraw()
+        self.status.set(f"{node.id} 状态 -> {nxt}"
+                        + ("（执行时直通跳过）" if nxt == "bypass"
+                           else "（不执行，下游缺输入会校验报错）" if nxt == "mute" else "（恢复正常）"))
+
+    def expand_queue_ui(self):
+        prompts = [n.params.get("text", "") for n in self.wf.find("prompt")]
+        try:
+            items = [p for t in prompts for p in expand_prompt(t)]
+            jobs = BatchQueue().add_many(self.wf, items, "increment")
+        except ValueError as e:
+            self.status.set(f"展开失败：{e}（语法 {{a|b}} {{2$$a|b|c}} __光线__）"); return
+        self.status.set(f"动态提示词展开 {len(items)} 条已入队，点「跑队列(占位)」或 CLI 接端点真跑。")
+
+    def grid_ui(self):
+        try:
+            rep = run_grid(self.wf, [parse_axis("steps=12,25"), parse_axis("cfg=5,7")],
+                           Path("outputs"), history=HistoryStore())
+        except (ValueError, OSError) as e:
+            self.status.set(f"网格失败：{e}"); return
+        self.status.set(f"参数网格 4 格已出（占位对照，步数/CFG 差异需真端点）：{rep['html']}")
 
     def check_endpoint(self):
         try:

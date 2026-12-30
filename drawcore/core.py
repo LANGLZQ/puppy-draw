@@ -9,7 +9,7 @@ import urllib.parse, urllib.request, uuid, zlib
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 WORKFLOW_FORMAT = "puppy-draw-workflow"
 WORKFLOW_VERSION = 1
 
@@ -97,6 +97,10 @@ SAMPLERS = ["euler", "euler_ancestral", "heun", "dpmpp_2m", "dpmpp_sde",
             "ddim", "uni_pc", "lcm"]
 SCHEDULERS = ["normal", "karras", "exponential", "sgm_uniform", "simple"]
 
+NODE_MODES = ("normal", "bypass", "mute")  # 学 ComfyUI Bypass/Mute，自写语义见 effective_workflow
+# 可旁路的节点：有同类型输入→输出可直通（风格/LoRA/ControlNet/放大）
+BYPASSABLE = ("style", "lora", "controlnet", "upscale")
+
 @dataclass
 class Node:
     id: str
@@ -104,6 +108,7 @@ class Node:
     x: float = 0.0
     y: float = 0.0
     params: dict = field(default_factory=dict)
+    mode: str = "normal"  # normal|bypass|mute，旧 JSON 无此字段默认 normal
     def __post_init__(self):
         if self.type in NODE_TYPES:
             merged = dict(NODE_TYPES[self.type]["defaults"]); merged.update(self.params)
@@ -124,10 +129,11 @@ class Validation:
     def ok(self): return not self.errors
 
 class Workflow:
-    def __init__(self, name="未命名工作流", nodes=None, edges=None):
+    def __init__(self, name="未命名工作流", nodes=None, edges=None, tags=None):
         self.name = name
         self.nodes = list(nodes or [])
         self.edges = list(edges or [])
+        self.tags = list(tags or [])  # 学 InvokeAI Workflow Tags：任意文本标签便于检索
 
     # ---- 增删改 ----
     def node(self, node_id):
@@ -215,6 +221,13 @@ class Workflow:
         for n in self.nodes:
             if n.type not in NODE_TYPES:
                 v.errors.append(f"{n.id}: 未知节点类型 {n.type}"); continue
+            if n.mode not in NODE_MODES:
+                v.errors.append(f"{n.id}: 未知节点状态 {n.mode}，可选 {NODE_MODES}")
+            if n.mode == "bypass" and n.type not in BYPASSABLE:
+                v.errors.append(f"{n.id}（{NODE_TYPES[n.type]['label']}）不能旁路，"
+                                f"只有 {BYPASSABLE} 可直通；整支关掉请用 mute")
+            if n.mode != "normal":
+                continue  # 旁路/静音节点的参数与必需连线不参与校验（切回时再查）
             spec = NODE_TYPES[n.type]
             for port in spec["required"]:
                 if not any(e.to_node == n.id and e.to_port == port for e in self.edges):
@@ -225,6 +238,21 @@ class Workflow:
                         continue
                     v.errors.append(f"{n.id}（{spec['label']}）缺少必需连线：{port}")
             v.errors += _validate_params(n)
+        # 上游被静音/旁路断开后，下游必需输入落空要在有效图上查出来
+        if any(n.mode != "normal" for n in self.nodes) and not v.errors:
+            eff = self.effective_workflow()
+            for n in eff.nodes:
+                spec = NODE_TYPES[n.type]
+                for port in spec["required"]:
+                    if any(e.to_node == n.id and e.to_port == port
+                           for e in eff.edges):
+                        continue
+                    if n.type == "sampler" and port == "latent" and any(
+                            e.to_node == n.id and e.to_port == "image"
+                            for e in eff.edges):
+                        continue
+                    v.errors.append(f"{n.id}（{spec['label']}）缺少必需连线：{port}"
+                                    "（上游被静音/旁路断开）")
         seen_inputs = set()
         for e in self.edges:
             try: src, dst = self.node(e.from_node), self.node(e.to_node)
@@ -242,11 +270,19 @@ class Workflow:
             seen_inputs.add(key)
         try: self.topological_order()
         except ValueError as ex: v.errors.append(str(ex))
-        if not any(n.type == "save" for n in self.nodes):
+        _eff_types = [n.type for n in self.effective_workflow().nodes] \
+            if any(n.mode != "normal" for n in self.nodes) else [n.type for n in self.nodes]
+        if "save" not in _eff_types:
             v.warnings.append("没有「保存图片」节点，执行后不会落盘")
-        if not any(n.type == "sampler" for n in self.nodes):
+        if "sampler" not in _eff_types:
             v.warnings.append("没有「采样器」节点，这不是完整的出图管线")
         for n in self.nodes:
+            if n.mode == "bypass":
+                v.warnings.append(f"{n.id}: 已旁路（执行时直通跳过，切回 normal 恢复）")
+            if n.mode == "mute":
+                v.warnings.append(f"{n.id}: 已静音（该节点不执行）")
+            if n.mode != "normal":
+                continue
             if n.type == "model" and not str(n.params.get("checkpoint", "")).strip():
                 v.warnings.append(f"{n.id}: 未填模型 checkpoint（占位模式可忽略，真出图必须填）")
             if n.type == "prompt" and not str(n.params.get("text", "")).strip():
@@ -260,7 +296,7 @@ class Workflow:
     # ---- JSON 导入导出 ----
     def to_dict(self):
         return {"format": WORKFLOW_FORMAT, "version": WORKFLOW_VERSION,
-                "name": self.name,
+                "name": self.name, "tags": list(self.tags),
                 "nodes": [asdict(n) for n in self.nodes],
                 "edges": [asdict(e) for e in self.edges]}
 
@@ -269,12 +305,14 @@ class Workflow:
         if not isinstance(data, dict) or data.get("format") != WORKFLOW_FORMAT:
             raise ValueError("不是小狗绘图工作流 JSON（format 字段不对）")
         nodes = [Node(str(n["id"]), str(n["type"]), float(n.get("x", 0)),
-                      float(n.get("y", 0)), dict(n.get("params", {})))
+                      float(n.get("y", 0)), dict(n.get("params", {})),
+                      str(n.get("mode", "normal")))
                  for n in data.get("nodes", [])]
         edges = [Edge(str(e["from_node"]), str(e["from_port"]),
                       str(e["to_node"]), str(e["to_port"]))
                  for e in data.get("edges", [])]
-        return cls(str(data.get("name", "未命名工作流")), nodes, edges)
+        tags = [str(t) for t in data.get("tags", []) if str(t).strip()]
+        return cls(str(data.get("name", "未命名工作流")), nodes, edges, tags)
 
     def save_json(self, path):
         path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,6 +332,49 @@ class Workflow:
             if e.to_node == node_id and e.to_port == port:
                 return self.node(e.from_node)
         return None
+
+    def set_node_mode(self, node_id, mode):
+        """学 ComfyUI：bypass=跳过该节点同类型直通（临时关风格/LoRA/ControlNet/
+        放大不用拆线）；mute=该节点及下游整支不执行。状态随 JSON 保存。"""
+        if mode not in NODE_MODES:
+            raise ValueError(f"未知节点状态 {mode}，可选 {NODE_MODES}")
+        n = self.node(node_id)
+        if mode == "bypass" and n.type not in BYPASSABLE:
+            raise ValueError(f"{node_id}（{NODE_TYPES[n.type]['label']}）不能旁路："
+                             f"只有 {BYPASSABLE} 有同类型直通端口；"
+                             "整支关掉请用 mute")
+        n.mode = mode
+        return n
+
+    def effective_workflow(self):
+        """把 bypass/mute 展开成真正执行的图：旁路节点被上游直连下游替代，
+        静音节点被移除（下游缺必需输入由 validate 在有效图上报错，
+        不悄悄连下游一起吞掉）。原图不变（状态保留可切回）。"""
+        wf = Workflow.from_dict(json.loads(json.dumps(self.to_dict())))
+        muted = {n.id for n in wf.nodes if n.mode == "mute"}
+        if muted:
+            wf.nodes = [n for n in wf.nodes if n.id not in muted]
+            wf.edges = [e for e in wf.edges
+                        if e.from_node not in muted and e.to_node not in muted]
+        # bypass：逐个直通重连（支持串联旁路，如 LoRA 串/ControlNet 串）
+        for n in list(wf.nodes):
+            if n.mode != "bypass":
+                continue
+            spec = NODE_TYPES.get(n.type, {"inputs": {}, "outputs": {}})
+            out_port, out_type = next(iter(spec["outputs"].items()), (None, None))
+            src_edge = next((e for e in wf.edges if e.to_node == n.id
+                             and spec["inputs"].get(e.to_port) == out_type), None)
+            down = [e for e in wf.edges if e.from_node == n.id]
+            wf.edges = [e for e in wf.edges
+                        if e.from_node != n.id and e.to_node != n.id]
+            if src_edge is not None:
+                for e in down:
+                    wf.edges.append(Edge(src_edge.from_node, src_edge.from_port,
+                                         e.to_node, e.to_port))
+            wf.nodes = [x for x in wf.nodes if x.id != n.id]
+        for n in wf.nodes:
+            n.mode = "normal"
+        return wf
 
 def _validate_params(n: Node):
     errs, p = [], n.params
@@ -375,7 +456,10 @@ def apply_preset(wf: Workflow, preset_name: str) -> Workflow:
     return wf
 
 def resolve_prompt(wf: Workflow):
-    """沿 sampler.positive 上游追溯，拼出最终正/负提示词（含风格后缀）。"""
+    """沿 sampler.positive 上游追溯，拼出最终正/负提示词（含风格后缀）。
+    旁路的风格/ControlNet 不拼、静音支不算（走有效图）。"""
+    if any(n.mode != "normal" for n in wf.nodes):
+        wf = wf.effective_workflow()
     samplers = wf.find("sampler")
     if not samplers: return "", ""
     s = samplers[0]
@@ -687,9 +771,14 @@ def execute_placeholder(wf: Workflow, out_dir) -> dict:
     v = wf.validate()
     if not v.ok:
         raise ValueError("工作流校验未通过：" + "；".join(v.errors))
+    orig_wf = wf
+    wf = wf.effective_workflow()  # 旁路直通、静音支不执行
     out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
     order = wf.topological_order()
     values, saved, log = {}, [], []
+    for n in orig_wf.nodes:
+        if n.mode == "bypass": log.append(f"{n.id}: 已旁路，执行时直通跳过")
+        if n.mode == "mute": log.append(f"{n.id}: 已静音，不执行")
     pos_prompt, neg_prompt = resolve_prompt(wf)
     for nid in order:
         n = wf.node(nid); p = n.params
@@ -766,7 +855,8 @@ def execute_placeholder(wf: Workflow, out_dir) -> dict:
             src = values[wf.upstream(nid, "image").id]
             fmt = p.get("format", "png"); stamp = time.strftime("%Y%m%d-%H%M%S")
             for i, im in enumerate(src["images"]):
-                name = f"{p.get('prefix', 'puppy-draw')}_{stamp}_{src['seed']}_{i}.{fmt}"
+                name = (f"{p.get('prefix', 'puppy-draw')}_{stamp}_{src['seed']}_{i}"
+                        f"_{uuid.uuid4().hex[:6]}.{fmt}")
                 path = out_dir / name
                 path.write_bytes(ENCODERS[fmt](im))
                 meta = {"placeholder": True,
@@ -781,7 +871,7 @@ def execute_placeholder(wf: Workflow, out_dir) -> dict:
                                          "strength": c.params.get("strength"),
                                          "preprocessor": c.params.get("preprocessor")}
                                         for c in wf.find("controlnet")],
-                        "workflow": wf.to_dict(), "created": time.time()}
+                        "workflow": orig_wf.to_dict(), "created": time.time()}
                 path.with_suffix(".json").write_text(
                     json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
                 saved.append(str(path))
@@ -835,6 +925,7 @@ def to_comfy_api(wf: Workflow) -> dict:
     LoRA 串 LoraLoader，放大串 ImageScaleBy。节点 id 用数字字符串。"""
     v = wf.validate()
     if not v.ok: raise ValueError("工作流校验未通过：" + "；".join(v.errors))
+    wf = wf.effective_workflow()
     (s, model_node, loras, latent_node, pos, neg,
      image_node, controlnets) = _sampler_parts(wf)
     ckpt = str(model_node.params.get("checkpoint", "")).strip() if model_node else ""
@@ -910,7 +1001,14 @@ def to_comfy_api(wf: Workflow) -> dict:
                           "denoise": float(sp["denoise"])})
     dec = add("VAEDecode", {"samples": [ks, 0], "vae": vae_ref})
     img_ref = [dec, 0]
-    for up in wf.find("upscale"):
+    _chain, _cur = [], s.id  # 只串采样器下游链上的放大节点，游离节点不算
+    while True:
+        _nxt = next((wf.node(e.to_node) for e in wf.edges
+                     if e.from_node == _cur and e.to_port == "image"), None)
+        if _nxt is None or _nxt.type != "upscale":
+            break
+        _chain.append(_nxt); _cur = _nxt.id
+    for up in _chain:
         if float(up.params["scale"]) != 1.0:
             uid = add("ImageScaleBy", {"image": img_ref,
                                        "upscale_method": up.params.get("method", "nearest-exact"),
@@ -931,6 +1029,7 @@ def to_sdwebui_payload(wf: Workflow) -> dict:
     """转 SD WebUI POST /sdapi/v1/txt2img 载荷。"""
     v = wf.validate()
     if not v.ok: raise ValueError("工作流校验未通过：" + "；".join(v.errors))
+    wf = wf.effective_workflow()
     (s, model_node, loras, latent_node, pos, neg,
      image_node, controlnets) = _sampler_parts(wf)
     prompt = pos
@@ -993,6 +1092,8 @@ def to_sdwebui_payload(wf: Workflow) -> dict:
     return payload
 
 def is_img2img(wf: Workflow) -> bool:
+    if any(n.mode != "normal" for n in wf.nodes):
+        wf = wf.effective_workflow()
     samplers = wf.find("sampler")
     return bool(samplers and wf.upstream(samplers[0].id, "image") is not None)
 
@@ -1099,7 +1200,8 @@ def submit_sdwebui(wf, cfg, out_dir, timeout=300, opener=None):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for i, b64 in enumerate(data["images"]):
         raw = base64.b64decode(b64.split(",", 1)[-1])
-        path = out_dir / f"puppy-draw_{stamp}_{payload['seed']}_{i}.png"
+        path = out_dir / (f"puppy-draw_{stamp}_{payload['seed']}_{i}"
+                          f"_{uuid.uuid4().hex[:6]}.png")
         path.write_bytes(raw)
         path.with_suffix(".json").write_text(json.dumps(
             {"placeholder": False, "source": "sdwebui", "prompt": pos,
