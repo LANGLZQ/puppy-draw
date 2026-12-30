@@ -1,5 +1,27 @@
 # 更新记录
 
+## v1.3.0（2026-12-23）
+- 动态提示词展开：{a|b|c} 选项、{a,b,c} 排列、{2$$a|b|c}/{1-2$$…} 组合
+  选取、__光线__/__light__ 通配符（内置词库分类 + wildcard 目录 txt），
+  可嵌套；combinatorial 全组合（超上限拦截防爆量）/ random 按种子确定性
+  抽样去重；expand 命令可直接入队，queue-add --expand 先展开再排队
+- 参数网格对比：grid 扫两轴（seed/steps/cfg/denoise/采样器/调度器/风格/
+  尺寸/提示词），占位出对照拼图 grid-contact.png + grid.html/json 对照表
+  （明示占位图只随提示词/种子变、参数差异需真端点），--queue 变体入队
+  接 ComfyUI/SD WebUI 真跑对照；变体深拷贝不改原图、逐个校验、上限 64
+- 节点旁路/静音：normal/bypass/mute 状态随 JSON 保存（旧 JSON 兼容）；
+  风格/LoRA/ControlNet/放大可旁路直通（临时关不用拆线），静音节点不执行、
+  下游缺必需输入校验报错；占位执行/ComfyUI 转换/SD 载荷/提示词解析统一
+  走有效图，元数据保留原图状态；node-mode 命令 + GUI 状态按钮/灰显虚线
+- 工作流标签：tags 随 JSON 保存、tags 命令增删、模板带标签可 --search 检索
+- 队列管理：queue-cancel 取消待执行、queue-retry 失败重置重跑；历史搜索
+  扩到负向词/风格/模型/来源；run 接真端点（comfy/sdwebui）也记历史
+- 自检修复：保存文件名加随机后缀防同秒同种子/网格变体重名覆盖；ComfyUI
+  放大只串采样器下游链；GUI 标题版本号跟随 VERSION、补图生图/ControlNet
+  节点摘要
+- 测试 34→50 个全过；无广告无会员。短板：未在真 GPU 端点验证、占位网格
+  看不出步数/CFG 差异、GUI 无子图/分组/缩放、安卓未启动
+
 ## v1.2.0（2026-12-23）
 - 图生图：新增「输入图片」节点（path+可选 mask_path），采样器新增
   image 输入（接图后 latent 可省），denoise 控制重绘强度；`img2img`

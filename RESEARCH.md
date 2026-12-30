@@ -88,3 +88,41 @@ Stable Diffusion WebUI、InvokeAI、Draw Things、Krita AI Diffusion）。
   ComfyUI。→ 同上轻前端。没做：选区手绘、扩图画布。
 - SwarmUI（MIT）：Grid Generator 参数扫掠。→ 本轮没做，记路线图。
 - Draw Things（GPL-3.0）：离线本地。→ 维持全本地；占位预览明确标注。
+
+## v1.3.0 轮换调研（2026-12-23 晚轮，网络 + GitHub 真实搜索 7 组）
+只学思路/语法形状、自写实现、守许可证；无广告/会员。逐家如下：
+- ComfyUI（GPL-3.0，docs.comfy.org Subgraph 页 + 2026 教程/横评）：子图打包、
+  分组、Reroute、App Mode；Bypass（Ctrl+B 同类型直通跳过）vs Mute（Ctrl+M
+  整节点不跑、下游缺输入校验报错）、Partial Execution。→ 落地：节点状态
+  normal/bypass/mute（风格/LoRA/ControlNet/放大可旁路直通，静音缺输入报错），
+  状态随 JSON 保存、占位/ComfyUI/SD 三路都走有效图。没做：子图/分组框/
+  Reroute/App Mode（GUI 画布大改，记路线图）。
+- InvokeAI（Apache-2.0，官方 Prompting Guide + v6.10 发布说明）：Dynamic
+  Prompts 与 wildcards、Prompt Templates（{prompt} 占位、套用不改原文）、
+  Workflow Tags 标签过滤、Prompt Template 节点、权重快捷键。→ 落地：动态
+  提示词展开（组合/随机两种模式）、工作流 tags + 模板标签检索。
+  没做：权重快捷键（无富文本编辑器）、语义搜索、图层画布。
+- AUTOMATIC1111 + sd-dynamic-prompts 扩展（AGPL-3.0/MIT，GitHub Wiki 与
+  扩展 README）：{a|b|c} 内联选项、{2$$a|b|c}/{1-3$$…} 组合选取、
+  __wildcard__ 文件通配（# 注释、去重）、combinatorial 全组合 + Max
+  Generations 防爆量、X/Y Plot 参数网格对照。→ 落地：自写解析器支持上述
+  语法（嵌套、循环引用拦截、组合上限报错）、wildcard 目录 txt、参数网格。
+  没做：wildcard glob 递归匹配、扩展生态。
+- SwarmUI（MIT，GitHub/横评）：Generate 表单 + Comfy 工作流页、Grid
+  Generator 固定种子扫一个参数做对照。→ 落地：grid 命令扫 seed/steps/cfg/
+  denoise/采样器/调度器/风格/尺寸/提示词两轴，出对照拼图+HTML/JSON 表，
+  或 --queue 入队接真端点跑。没做：多 GPU 队列、视频。
+- Midjourney（闭源，只学公开语法形状）：排列提示词 {奶油风,原木风} 拆多条、
+  --repeat 重复跑、执行前显示总条数确认防爆量。→ 落地：{a,b,c} 排列语法
+  兼容、展开先报条数、超上限拦截。没做：云端/会员（原则不做）。
+- Krita AI Diffusion（GPL-3.0，GitHub README + 2.0 发布说明）：Job Queue
+  可取消、History 收藏/搜索/过滤/排序、Shift+点击批量入队。→ 落地：队列
+  queue-cancel/queue-retry、历史搜索扩到负向词/风格/模型/来源。
+  没做：选区手绘/扩图画布、实时绘画。
+- Stability Matrix（AGPL-3.0，GitHub）：一键装各家 UI、Inference 元数据
+  拖放恢复状态、工作区项目文件。→ 落地：维持元数据 sidecar+历史回溯路线，
+  标签让工作流文件可检索。没做：一键安装器/包管理（超出范围）。
+- Fooocus（GPL-3.0，LTS）/ Forge·reForge（AGPL-3.0）/ SD.Next / Draw Things
+  （GPL-3.0）/ Easy Diffusion / 即梦·可灵·通义万相（闭源横评）：强默认与
+  风格预设、A1111 式参数页、离线本地、多变体批量。→ 本轮只确认方向：
+  预设/模板/队列已覆盖，批量变体由动态展开+网格补齐；不做云端积分/会员。

@@ -37,6 +37,15 @@ python puppy_draw.py history-restore <id> --out wf.json  # 一键回溯复用
 python puppy_draw.py seeds --base 42 --count 5 --mode increment
 python puppy_draw.py img2img in.png --prompt "a blue puppy" --denoise 0.6  # v1.2 图生图
 python puppy_draw.py img2img in.png --mask mask.png --controlnet cn.safetensors --preprocessor canny
+python puppy_draw.py expand "a {red|blue} puppy, __光线__"          # v1.3 动态提示词全组合
+python puppy_draw.py expand "a puppy {2$$moonlight|soft light|rim light}" --mode random --count 5 --seed 7
+python puppy_draw.py expand "a {red|blue} cat" --queue wf.json      # 展开后逐条入队
+python puppy_draw.py grid wf.json --x steps=12,25 --y cfg=5,7       # 参数网格对照拼图+表
+python puppy_draw.py grid wf.json --x seed=1,2,3 --queue            # 变体入队接真端点跑
+python puppy_draw.py node-mode wf.json style-1 bypass               # 旁路风格节点（mute 静音）
+python puppy_draw.py tags wf.json --add 狗狗 --add 测试              # 工作流标签
+python puppy_draw.py templates --search 动漫                         # 模板按标签/风格检索
+python puppy_draw.py queue-cancel <id> / queue-retry                # 取消待执行 / 失败重跑
 ```
 
 ## 真出图前置条件
@@ -63,7 +72,14 @@ ComfyUI 真出图时输入图/控制图/蒙版须放进其 input 目录（节点
 保持 pending 如实报错）、出图历史与参数回溯（种子/参数/工作流快照可复用、
 收藏/搜索）、正负向词库自写扩充、尺寸预设与比例计算。GUI 侧栏同色系分组。
 
-## 短板（v1.2.0）
+## v1.3.0 新增
+动态提示词展开（{a|b} 选项、{a,b} 排列、{2$$a|b|c} 组合、__光线__ 通配符，
+组合防爆量/随机种子可复现，可直接入队）、参数网格对比（两轴扫参数出对照
+拼图与 HTML/JSON 表，或入队接真端点）、节点旁路/静音（临时关风格/LoRA/
+ControlNet/放大不用拆线，静音缺输入校验报错）、工作流标签与模板检索、
+队列取消/失败重跑。占位网格只随提示词/种子变化，步数/CFG 差异需真端点。
+
+## 短板（v1.3.0）
 - 不内置模型与推理引擎，真出图依赖本地 ComfyUI/SD WebUI；未在真 GPU 端点上验证
   （HTTP 代码路径已用假端点测试覆盖，见 tests）。
 - 图生图/蒙版/ControlNet 已有节点与真端点转换，但无手绘蒙版画布/选区
@@ -72,5 +88,5 @@ ComfyUI 真出图时输入图/控制图/蒙版须放进其 input 目录（节点
 - GUI 连线为基础版（点源→点目标自动匹配端口），无缩放/小地图/框选；
   GUI 未真机验证（仅无头冒烟）。
 - 放大在占位模式是最近邻缩放；真放大靠端点的 ImageScaleBy 节点。
-路线：v1.3 安卓（尚未启动，无安卓工程结构；核心纯标准库可移植，GUI 需重做）。
+路线：安卓（尚未启动，无安卓工程结构；核心纯标准库可移植，GUI 需重做）。
 队列为同步逐个执行，无运行中取消/实时进度条；历史为本地 JSON，无语义搜索。
